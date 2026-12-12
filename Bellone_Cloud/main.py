@@ -13,6 +13,7 @@ from datetime import datetime
 import database as db
 import config
 import gvl
+import local_to_aws_data_sync as data_sync
 import mqtt_service as mqtt
 import plc
 import web_service as web
@@ -138,7 +139,8 @@ def handle_status_change(item_id, db_item, previous_status):
 
 
 def data_retrieval_repeater():
-    last_db_minute = None
+    now = datetime.now()
+    last_db_minute = (now.year, now.month, now.day, now.hour, now.minute // 10)
     previous_status = {}
 
     while running:
@@ -156,8 +158,8 @@ def data_retrieval_repeater():
             gvl.sendMqttData = False
 
         minute_bucket = (now.year, now.month, now.day, now.hour, now.minute // 10)
-        if now.minute % 10 == 0 and minute_bucket != last_db_minute:
-            db.transfer_and_delete_data()
+        if minute_bucket != last_db_minute:
+            data_sync.sync_records()
             for record in db_records:
                 if record["id"] == "dieselPumpFuel" or "fuelLevel" in record:
                     fuel_level = record.get("fuelLevel")

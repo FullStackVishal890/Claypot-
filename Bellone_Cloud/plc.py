@@ -11,6 +11,7 @@ try:
 except Exception:
     pyads = None
 
+    import config
 import gvl
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,8 @@ _lock = threading.Lock()
 
 
 def get_connection(net_id: str):
+    if not config.PLC["enabled"]:
+        return None
     if pyads is None:
         logger.warning("pyads is unavailable; PLC connection is disabled")
         return None

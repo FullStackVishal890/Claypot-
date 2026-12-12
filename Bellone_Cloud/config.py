@@ -51,6 +51,10 @@ LOCAL_DATABASE = {
     "connect_timeout": int(os.getenv("LOCAL_DB_CONNECT_TIMEOUT", "5")),
 }
 
+PLC = {
+    "enabled": _env_bool("PLC_ENABLED", True),
+}
+
 MQTT = {
     "host": os.getenv("MQTT_BROKER_HOST", ""),
     "port": int(os.getenv("MQTT_PORT", "8883")),

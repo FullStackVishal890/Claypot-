@@ -41,12 +41,10 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
     client.subscribe(config.MQTT_TOPICS["request"], qos=1)
 
 
-def on_disconnect(client, userdata, reason_code, properties=None):
+def on_disconnect(client, userdata, disconnect_flags, reason_code=None, properties=None):
+    if reason_code is None:
+        reason_code = disconnect_flags
     logger.warning("MQTT disconnected: %s", reason_code)
-    try:
-        client.reconnect_async()
-    except Exception as exc:
-        logger.warning("MQTT asynchronous reconnect failed: %s", exc)
 
 
 def on_message(client, userdata, msg):
@@ -79,6 +77,7 @@ def connect():
     )
     if gvl.mqtt_broker_details["tls"]:
         mqttc.tls_set(tls_version=ssl.PROTOCOL_TLS)
+    mqttc.reconnect_delay_set(min_delay=2, max_delay=60)
 
     def retry_loop():
         delay = 2

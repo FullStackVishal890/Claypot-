@@ -27,16 +27,28 @@ def _table(name: str) -> str:
 def connect_with_retry(params: dict, max_retries: int = 3, wait_time: float = 2.0):
     last_error = None
     for attempt in range(1, max_retries + 1):
+        connection = None
+        connected = False
         try:
             connection = mysql.connector.connect(**params)
-            if connection.is_connected():
+            connected = connection.is_connected()
+            if connected:
                 return connection
+            last_error = RuntimeError("Database connector returned a disconnected connection")
+            logger.warning("DB connection attempt %s/%s returned a disconnected connection",
+                           attempt, max_retries)
         except Error as exc:
             last_error = exc
             logger.warning("DB connection attempt %s/%s failed: %s", attempt, max_retries, exc)
         except Exception as exc:
             last_error = exc
             logger.warning("DB connection attempt %s/%s failed unexpectedly: %s", attempt, max_retries, exc)
+        finally:
+            if connection is not None and not connected:
+                try:
+                    connection.close()
+                except Exception as exc:
+                    logger.warning("Failed to close unsuccessful DB connection: %s", exc)
         if attempt < max_retries:
             time.sleep(wait_time)
             wait_time = min(wait_time * 2, 30)
@@ -70,17 +82,16 @@ def get_local_params() -> dict:
 
 
 def _close(cursor, connection) -> None:
-    if cursor:
+    if cursor is not None:
         try:
             cursor.close()
-        except Exception:
-            pass
-    if connection:
+        except Exception as exc:
+            logger.warning("Failed to close DB cursor: %s", exc)
+    if connection is not None:
         try:
-            if connection.is_connected():
-                connection.close()
-        except Exception:
-            pass
+            connection.close()
+        except Exception as exc:
+            logger.warning("Failed to close DB connection: %s", exc)
 
 
 def _validate_cloud_config() -> bool:
@@ -263,8 +274,7 @@ def get_previous_em_records() -> list:
     return readings
 
 
-def transfer_and_delete_data(local_conn_params=None, cloud_conn_params=None,
-                             local_table=None, cloud_table=None) -> bool:
+def transfer_and_delete_data() -> bool:
     if not config.LOCAL_DATABASE["enabled"]:
         return False
     if not _validate_cloud_config():
@@ -272,6 +282,7 @@ def transfer_and_delete_data(local_conn_params=None, cloud_conn_params=None,
 
     local_connection = cloud_connection = None
     local_cursor = cloud_cursor = None
+    cloud_committed = False
     try:
         local_connection = connect_with_retry(get_local_params())
         local_cursor = local_connection.cursor()
@@ -303,22 +314,25 @@ def transfer_and_delete_data(local_conn_params=None, cloud_conn_params=None,
             filtered_rows,
         )
         cloud_connection.commit()
+        cloud_committed = True
         local_cursor.execute(f"DELETE FROM {_table(config.TABLES['local_pump'])}")
         local_connection.commit()
         logger.info("Transferred %s Bellone pump rows", len(filtered_rows))
         return True
     except Exception as exc:
         logger.error("Local-to-cloud pump transfer failed: %s", exc)
+        if cloud_committed:
+            logger.error("Cloud rows were committed before local cleanup failed; a retry may duplicate them")
         if cloud_connection:
             try:
                 cloud_connection.rollback()
-            except Exception:
-                pass
+            except Exception as rollback_exc:
+                logger.warning("Cloud pump-transfer rollback failed: %s", rollback_exc)
         if local_connection:
             try:
                 local_connection.rollback()
-            except Exception:
-                pass
+            except Exception as rollback_exc:
+                logger.warning("Local pump-transfer rollback failed: %s", rollback_exc)
         return False
     finally:
         _close(local_cursor, local_connection)

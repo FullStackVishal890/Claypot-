@@ -11,7 +11,12 @@ cd C:\Vishal\bellone_cloud
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-# Set Bellone MQTT, PLC, and database values as process environment variables.
+# Keep PLC access disabled for a safe laptop-only run.
+$env:PLC_ENABLED="false"
+# Set MQTT values only if a local broker is running.
+$env:MQTT_BROKER_HOST=""
+# Leave DB_HOST empty if no database is available.
+$env:DB_HOST=""
 python main.py
 ```
 
@@ -43,6 +48,9 @@ $env:LOCAL_DB_NAME=""
 $env:LOCAL_DB_USER=""
 $env:LOCAL_DB_PASSWORD=""
 $env:LOCAL_DB_CONNECT_TIMEOUT="5"
+
+# PLC access (defaults to true for deployment)
+$env:PLC_ENABLED="false"
 
 # Optional MQTT/topic overrides
 $env:BELLONE_MQTT_DATA_TOPIC="bellonapumps"
@@ -77,5 +85,10 @@ $env:MONGO_COLLECTION=""
 $env:LOG_LEVEL="INFO"
 ```
 
-DB and MQTT are optional at startup. The application logs connection errors and
-continues retrying.
+MQTT is optional at startup: the client retries its initial connection with
+increasing delays, then uses Paho's reconnect loop after a disconnect. MySQL
+connections are retried up to three times per operation. If
+`LOCAL_DB_ENABLED=true`, locally queued pump and diesel records are transferred
+to the cloud database at the next ten-minute boundary; this is not a continuous
+database retry loop. Confirm the local and cloud table schemas match the SQL
+used by the application before enabling the fallback.

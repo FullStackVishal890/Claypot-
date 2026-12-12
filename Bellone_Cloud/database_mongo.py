@@ -28,13 +28,13 @@ def _client():
 
 def insert_param_record(device_id, device_name, param_id, param_name, value,
                         setpoint_low, setpoint_high, is_alarm):
-    client = _client()
-    if client is None:
-        return None
     database_name = config.MONGO["database"]
     collection_name = config.MONGO["collection"]
     if not database_name or not collection_name:
         logger.warning("MONGO_DATABASE or MONGO_COLLECTION is not configured")
+        return None
+    client = _client()
+    if client is None:
         return None
     document = {
         "device_id": device_id,
@@ -52,3 +52,8 @@ def insert_param_record(device_id, device_name, param_id, param_name, value,
     except Exception as exc:
         logger.error("MongoDB insert failed: %s", exc)
         return None
+    finally:
+        try:
+            client.close()
+        except Exception as exc:
+            logger.warning("Failed to close MongoDB client: %s", exc)
