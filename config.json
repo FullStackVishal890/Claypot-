@@ -1,0 +1,10 @@
+{
+  "mqtt": {
+    "server_url": "PUT_BROKER_URL_HERE",
+    "user": "PUT_USERNAME_HERE",
+    "pass": "PUT_PASSWORD_HERE",
+    "port": 1883,
+    "ssl_port": 8883,
+    "websockets_port": 443
+  }
+}
