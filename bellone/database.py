@@ -1,453 +1,306 @@
+import logging
+import time
+from datetime import datetime
+from typing import Iterable, Optional
+
 import mysql.connector
 from mysql.connector import Error
-from datetime import datetime
-import time
-import gvl
 
-import json
-import os
+import config
+
+logger = logging.getLogger(__name__)
 
 
-
-# Get the directory where database.py is located
-PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-
-# Go one level up to the parent folder
-PARENT_DIR = os.path.dirname(PROJECT_DIR)
-
-# Path to external config.json
-CONFIG_JSON_PATH = os.path.join(PARENT_DIR, "config.json")
-
-
-# Load database configuration
-with open(CONFIG_JSON_PATH, "r") as file:
-    db_config = json.load(file)
-
-# Cloud database connection parameters
-cloud_conn_params = db_config["database"]
-
-print("✅ Database configuration loaded successfully")
-
-
-
-
-# ─────────────────────────────────────────────
-# 🌐 Safe MySQL connection creator with retry
-# ─────────────────────────────────────────────
-def connect_with_retry(max_retries=3, wait_time=5, **kwargs):
-    """
-    Attempt to connect to MySQL with retries. Handles error 1040 (too many connections)
-    and waits before retrying.
-    """
-    for attempt in range(max_retries):
+def connect_with_retry(params: dict, max_retries: int = 3, wait_time: float = 2.0):
+    last_error = None
+    for attempt in range(1, max_retries + 1):
         try:
-            conn = mysql.connector.connect(**kwargs)
-            return conn
-        except Error as err:
-            if err.errno == 1040:
-                print(f"⚠️ Too many connections (1040). Waiting {wait_time}s before retrying...")
-                time.sleep(wait_time)
-                wait_time *= 2  # exponential backoff
-            else:
-                print(f"⚠️ Connection attempt {attempt+1} failed: {err}")
-                time.sleep(wait_time)
-                wait_time *= 2
-        except Exception as e:
-            print(f"❌ Unexpected connection error: {e}")
+            connection = mysql.connector.connect(**params)
+            if connection.is_connected():
+                return connection
+        except Error as exc:
+            last_error = exc
+            logger.warning("DB connection attempt %s/%s failed: %s", attempt, max_retries, exc)
+        except Exception as exc:
+            last_error = exc
+            logger.warning("DB connection attempt %s/%s failed unexpectedly: %s", attempt, max_retries, exc)
+        if attempt < max_retries:
             time.sleep(wait_time)
-            wait_time *= 2
-    raise Exception("❌ Could not establish database connection after retries.")
+            wait_time = min(wait_time * 2, 30)
+    raise RuntimeError("Could not establish database connection") from last_error
 
-# ─────────────────────────────────────────────
-# 🔼 Insert main record
-# ─────────────────────────────────────────────
-def insert_record(data):
-    print("data=-=-=-==-=", data)
-    mydb, mycursor = None, None
-    try:
+
+def get_cloud_params() -> dict:
+    return {
+        "host": config.DATABASE["host"],
+        "port": config.DATABASE["port"],
+        "user": config.DATABASE["user"],
+        "password": config.DATABASE["password"],
+        "database": config.DATABASE["database"],
+        "connect_timeout": config.DATABASE["connect_timeout"],
+        "charset": config.DATABASE["charset"],
+        "autocommit": False,
+    }
+
+
+def get_local_params() -> dict:
+    return {
+        "host": config.LOCAL_DATABASE["host"],
+        "port": config.LOCAL_DATABASE["port"],
+        "user": config.LOCAL_DATABASE["user"],
+        "password": config.LOCAL_DATABASE["password"],
+        "database": config.LOCAL_DATABASE["database"],
+        "connect_timeout": config.LOCAL_DATABASE["connect_timeout"],
+        "charset": "utf8mb4",
+        "autocommit": False,
+    }
+
+
+def _close(cursor, connection) -> None:
+    if cursor:
         try:
-            mydb = connect_with_retry(
-                host="claypot-db-instance.ci3ywfy1btrn.ap-south-1.rds.amazonaws.com",
-                user="claypot_db_user",
-                password="Claypot#2202$",
-                database="bellona_db"
-            )
-            print("Inside connection....")
-        except Exception as conn_err:
-            print(f"❌ Cloud DB connection failed even after retries: {conn_err}")
-            print("⚠️ Switching to local database insert.")
-            local_insert_record(data)
-            return  # Stop trying cloud insert after local fallback
-
-        mycursor = mydb.cursor()
-        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        sql = """
-            INSERT INTO bellona_water_pumps 
-            (pump_id, pump_name, run_status, trip_status, dt, DP_status, actual_status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """
-
-        print("sqlllll",sql)
-
-        if 'run_status' in data:
-            print("Inside runnnn")
-            val = (
-                data['id'], data['name'], data['run_status'], data['trip_status'],
-                timestamp, data['DP_status'], data['actual_status']
-            )
-
-        else:
-            val = (
-                data['item_id'], data['item_name'],
-                data['parameters']['RunStatus'],
-                data['parameters']['TripStatus'],
-                timestamp,
-                data['parameters']['DPStatus'],
-                data['parameters']['ActualStatus'],
-            )
-            print("Inside else====")
-        print("Before record insertion----")
-        mycursor.execute(sql, val)
-        mydb.commit()
-        print("✅ Record inserted successfully!")
-
-    except Error as e:
-        print(f"❌ Error while inserting data to cloud DB: {e}")
-        print("⚠️ Attempting local insert as fallback.")
+            cursor.close()
+        except Exception:
+            pass
+    if connection:
         try:
-            local_insert_record(data)
-        except Exception as local_e:
-            print(f"❌ Local insert failed too: {local_e}")
-    except Exception as e:
-        print(f"❌ Unexpected error in insert_record: {e}")
-        try:
-            local_insert_record(data)
-        except Exception as local_e:
-            print(f"❌ Local insert failed too: {local_e}")
-    finally:
-        if mycursor:
-            try: mycursor.close()
-            except: pass
-        if mydb and mydb.is_connected():
-            mydb.close()
-
-# ─────────────────────────────────────────────
-def insert_blu_ticket_record(alert_id, blu_ticket_id):
-    mydb, mycursor = None, None
-    try:
-        mydb = connect_with_retry(
-            host="claypot-db-instance.ci3ywfy1btrn.ap-south-1.rds.amazonaws.com",
-            user="claypot_db_user",
-            password="Claypot#2202$",
-            database="bellona_db"
-        )
-        mycursor = mydb.cursor()
-        sql = """
-            INSERT INTO bellona_blu_app_ticket_record (alert_id, blu_id, resolved)
-            VALUES (%s, %s, %s)
-        """
-        val = (alert_id, blu_ticket_id, 0)
-        mycursor.execute(sql, val)
-        mydb.commit()
-        print(f"✅ {mycursor.rowcount} Blu ticket record inserted. "
-              f"Alert ID = {alert_id}, Blu ID = {blu_ticket_id}")
-        return True
-    except Error as e:
-        print(f"❌ Error inserting Blu ticket record: {e}")
-        if e.errno == 1040:
-            print("⚠️ Too many connections, skipping temporarily.")
-        return False
-    finally:
-        if mycursor:
-            try: mycursor.close()
-            except: pass
-        if mydb and mydb.is_connected():
-            mydb.close()
-
-# ─────────────────────────────────────────────
-def local_insert_record(data):
-    print("data inserting in local db=-=-=-==-=")
-    mydb, mycursor = None, None
-    try:
-        mydb = mysql.connector.connect(
-            host="localhost", user="root", password="root", database="local_bellona_db"
-        )
-        mycursor = mydb.cursor()
-        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        sql = """
-            INSERT INTO local_bellona_water_pumps 
-            (pump_id, pump_name, run_status, trip_status, dt, DP_status, actual_status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-        """
-        if 'run_status' in data:
-            val = (
-                data['id'],
-                data['name'],
-                data['run_status'],
-                data['trip_status'],
-                timestamp,
-                data['DP_status'],
-                data['actual_status'],
-            )
-        else:
-            val = (
-                data['item_id'],
-                data['item_name'],
-                data['parameters']['RunStatus'],
-                data['parameters']['TripStatus'],
-                timestamp,
-                data['parameters']['DPStatus'],
-                data['parameters']['ActualStatus']
-            )
-        mycursor.execute(sql, val)
-        mydb.commit()
-        print(f"✅ {mycursor.rowcount} record inserted locally.")
-    except Exception as e:
-        print(f"❌ Error inserting data to local DB: {e}")
-    finally:
-        if mycursor:
-            try: mycursor.close()
-            except: pass
-        if mydb and mydb.is_connected():
-            mydb.close()
-
-# ─────────────────────────────────────────────
-def get_previous_em_records():
-  mydb, mycursor = None, None
-  try:
-      mydb = connect_with_retry(
-          host="claypot-db-instance.ci3ywfy1btrn.ap-south-1.rds.amazonaws.com",
-          user="claypot_db_user",
-          password="Claypot#2202$",
-          database="bellona_db"
-      )
-      mycursor = mydb.cursor()
-
-      readings = []
-      for meter in ["em5", "em6", "em8"]:
-          sql = f"SELECT kwh FROM quantum_electric_meters WHERE meter_id='{meter}' and kwh>0 ORDER BY id DESC LIMIT 1"
-          mycursor.execute(sql)
-          x = mycursor.fetchall()
-          readings.append(x[0][0] if x else 0)
-      return readings
-  except Error as e:
-      print(f"Error retrieving EM records: {e}")
-      return [0,0,0]
-  finally:
-      if mycursor:
-          try: mycursor.close()
-          except: pass
-      if mydb and mydb.is_connected():
-          mydb.close()
-
-# ─────────────────────────────────────────────
-# ─────────────────────────────────────────────
-local_conn_params = {
-    'host': 'localhost', 'user': 'root', 'password': 'root', 'database': 'local_bellona_db'
-}
-
-local_table = 'local_bellona_water_pumps'
-cloud_table = 'bellona_water_pumps'
-
-# ─────────────────────────────────────────────
-def transfer_and_delete_data(local_conn_params, cloud_conn_params, local_table, cloud_table):
-    local_conn, cloud_conn = None, None
-    try:
-        print("Inside data transfer process...")
-        local_conn = mysql.connector.connect(**local_conn_params)
-        local_cursor = local_conn.cursor()
-        local_cursor.execute(f"SELECT COUNT(*) FROM {local_table}")
-        record_count = local_cursor.fetchone()[0]
-        if record_count == 0:
-            print("No data to transfer.")
-            return
-        local_cursor.execute(f"SELECT * FROM {local_table}")
-        rows = local_cursor.fetchall()
-
-        cloud_conn = connect_with_retry(**cloud_conn_params)
-        cloud_cursor = cloud_conn.cursor()
-
-        column_names = [i[0] for i in local_cursor.description if i[0] != 'id']
-        columns = ', '.join(column_names)
-        placeholders = ', '.join(['%s'] * len(column_names))
-        filtered_rows = [
-            tuple(row[i] for i in range(len(row)) if local_cursor.description[i][0] != 'id')
-            for row in rows
-        ]
-
-        sql_insert_query = f"INSERT INTO {cloud_table} ({columns}) VALUES ({placeholders})"
-        cloud_cursor.executemany(sql_insert_query, filtered_rows)
-        cloud_conn.commit()
-        print(f"{cloud_cursor.rowcount} records inserted to cloud.")
-        local_cursor.execute(f"DELETE FROM {local_table}")
-        local_conn.commit()
-        print(f"All records deleted from local table '{local_table}'.")
-    except Error as e:
-        print(f"❌ Error during transfer: {e}")
-    finally:
-        try:
-            if local_conn and local_conn.is_connected():
-                local_cursor.close()
-                local_conn.close()
-            if cloud_conn and cloud_conn.is_connected():
-                cloud_cursor.close()
-                cloud_conn.close()
+            if connection.is_connected():
+                connection.close()
         except Exception:
             pass
 
-# ─────────────────────────────────────────────
-def insert_pump_trip_alert(msg, level):
-    mydb, mycursor = None, None
+
+def _validate_cloud_config() -> bool:
+    missing = [key for key in ("host", "user", "password", "database") if not config.DATABASE[key]]
+    if missing:
+        logger.warning("Cloud database is not configured; missing: %s", ", ".join(missing))
+        return False
+    return True
+
+
+def insert_record(data: dict) -> bool:
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    parameters = data.get("parameters") or {}
+    pump_id = data.get("id", data.get("item_id"))
+    pump_name = data.get("name", data.get("item_name"))
+    run_status = data.get("run_status", parameters.get("RunStatus"))
+    trip_status = data.get("trip_status", parameters.get("TripStatus"))
+    dp_status = data.get("DP_status", parameters.get("DPStatus"))
+    actual_status = data.get("actual_status", parameters.get("ActualStatus"))
+    values = (pump_id, pump_name, run_status, trip_status, timestamp, dp_status, actual_status)
+
+    sql = (
+        f"INSERT INTO {config.TABLES['pump']} "
+        "(pump_id, pump_name, run_status, trip_status, dt, DP_status, actual_status) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)"
+    )
+
+    if _validate_cloud_config():
+        connection = cursor = None
+        try:
+            connection = connect_with_retry(get_cloud_params())
+            cursor = connection.cursor()
+            cursor.execute(sql, values)
+            connection.commit()
+            logger.info("Bellone pump record inserted")
+            return True
+        except Exception as exc:
+            logger.error("Cloud pump insert failed: %s", exc)
+        finally:
+            _close(cursor, connection)
+
+    return local_insert_record(values)
+
+
+def local_insert_record(values: tuple) -> bool:
+    if not config.LOCAL_DATABASE["enabled"]:
+        logger.info("Local DB fallback is disabled; record not persisted")
+        return False
+    if not config.LOCAL_DATABASE["database"] or not config.LOCAL_DATABASE["user"]:
+        logger.warning("Local DB fallback is enabled but incomplete")
+        return False
+
+    connection = cursor = None
     try:
-        mydb = connect_with_retry(
-            host="claypot-db-instance.ci3ywfy1btrn.ap-south-1.rds.amazonaws.com",
-            user="claypot_db_user",
-            password="Claypot#2202$",
-            database="bellona_db"
+        connection = connect_with_retry(get_local_params())
+        cursor = connection.cursor()
+        sql = (
+            f"INSERT INTO {config.TABLES['local_pump']} "
+            "(pump_id, pump_name, run_status, trip_status, dt, DP_status, actual_status) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)"
         )
-        mycursor = mydb.cursor()
-        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        sql = "INSERT INTO bellona_alerts (dt, type, message, ack) VALUES (%s, %s, %s, %s)"
-        val = (timestamp, level, msg, 0)
-        mycursor.execute(sql, val)
-        mydb.commit()
-        alert_id = mycursor.lastrowid
-        print(f"✅ Alert record inserted (ID={alert_id})")
-        return alert_id
-    except Error as e:
-        print(f"❌ Error inserting pump trip alert: {e}")
+        cursor.execute(sql, values)
+        connection.commit()
+        logger.info("Pump record stored in the local fallback DB")
+        return True
+    except Exception as exc:
+        logger.error("Local pump insert failed: %s", exc)
+        return False
+    finally:
+        _close(cursor, connection)
+
+
+def insert_pump_trip_alert(message: str, level: int) -> Optional[int]:
+    if not _validate_cloud_config():
+        return None
+    connection = cursor = None
+    try:
+        connection = connect_with_retry(get_cloud_params())
+        cursor = connection.cursor()
+        sql = (
+            f"INSERT INTO {config.TABLES['alert']} (dt, type, message, ack) "
+            "VALUES (%s, %s, %s, %s)"
+        )
+        cursor.execute(sql, (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), level, message, 0))
+        connection.commit()
+        return cursor.lastrowid
+    except Exception as exc:
+        logger.error("Alert insert failed: %s", exc)
         return None
     finally:
-        if mycursor:
-            try: mycursor.close()
-            except: pass
-        if mydb and mydb.is_connected():
-            mydb.close()
+        _close(cursor, connection)
 
-def insert_diesel_fuel_level(fuel_level):
-    """
-    Insert diesel pump fuel level into dedicated table
-    """
-    mydb, mycursor = None, None
+
+def insert_blu_ticket_record(alert_id: int, blu_ticket_id) -> bool:
+    if not _validate_cloud_config():
+        return False
+    connection = cursor = None
     try:
-        mydb = connect_with_retry(
-            host="claypot-db-instance.ci3ywfy1btrn.ap-south-1.rds.amazonaws.com",
-            user="claypot_db_user",
-            password="Claypot#2202$",
-            database="bellona_db"
+        connection = connect_with_retry(get_cloud_params())
+        cursor = connection.cursor()
+        sql = (
+            f"INSERT INTO {config.TABLES['blu_ticket']} (alert_id, blu_id, resolved) "
+            "VALUES (%s, %s, %s)"
         )
-        mycursor = mydb.cursor()
-        
-        current_time = datetime.now()
-        sql = """
-            INSERT INTO bellona_DieselPump_storage 
-            (fuelLevel, dt, tm, dttm)
-            VALUES (%s, %s, %s, %s)
-        """
-        val = (
-            fuel_level,
-            current_time.strftime('%Y-%m-%d'),
-            current_time.strftime('%H:%M:%S'),
-            current_time.strftime('%Y-%m-%d %H:%M:%S')
-        )
-        mycursor.execute(sql, val)
-        mydb.commit()
-        print(f"✅ Diesel fuel level {fuel_level}% inserted at {current_time}")
-        
-    except Error as e:
-        print(f"❌ Error inserting diesel fuel level: {e}")
-        # Store locally if cloud fails
-        local_insert_diesel_fuel_level(fuel_level)
+        cursor.execute(sql, (alert_id, blu_ticket_id, 0))
+        connection.commit()
+        return True
+    except Exception as exc:
+        logger.error("Blu ticket insert failed: %s", exc)
+        return False
     finally:
-        if mycursor:
-            try: mycursor.close()
-            except: pass
-        if mydb and mydb.is_connected():
-            mydb.close()
+        _close(cursor, connection)
 
-def local_insert_diesel_fuel_level(fuel_level):
-    """
-    Store diesel fuel level locally when cloud DB is unavailable
-    """
-    mydb, mycursor = None, None
+
+def insert_diesel_fuel_level(fuel_level: float) -> bool:
+    now = datetime.now()
+    values = (
+        fuel_level,
+        now.strftime("%Y-%m-%d"),
+        now.strftime("%H:%M:%S"),
+        now.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    if _validate_cloud_config():
+        connection = cursor = None
+        try:
+            connection = connect_with_retry(get_cloud_params())
+            cursor = connection.cursor()
+            sql = (
+                f"INSERT INTO {config.TABLES['diesel']} (fuelLevel, dt, tm, dttm) "
+                "VALUES (%s, %s, %s, %s)"
+            )
+            cursor.execute(sql, values)
+            connection.commit()
+            return True
+        except Exception as exc:
+            logger.error("Diesel fuel insert failed: %s", exc)
+        finally:
+            _close(cursor, connection)
+
+    if not config.LOCAL_DATABASE["enabled"]:
+        return False
+    connection = cursor = None
     try:
-        mydb = mysql.connector.connect(
-            host="localhost", 
-            user="root", 
-            password="root", 
-            database="local_bellona_db"
+        connection = connect_with_retry(get_local_params())
+        cursor = connection.cursor()
+        sql = (
+            f"INSERT INTO {config.TABLES['local_diesel']} (fuelLevel, dt, tm, dttm) "
+            "VALUES (%s, %s, %s, %s)"
         )
-        mycursor = mydb.cursor()
-        
-        current_time = datetime.now()
-        sql = """
-            INSERT INTO local_bellona_DieselPump_storage 
-            (fuelLevel, dt, tm, dttm)
-            VALUES (%s, %s, %s, %s)
-        """
-        val = (
-            fuel_level,
-            current_time.strftime('%Y-%m-%d'),
-            current_time.strftime('%H:%M:%S'),
-            current_time.strftime('%Y-%m-%d %H:%M:%S')
-        )
-        mycursor.execute(sql, val)
-        mydb.commit()
-        print(f"✅ Diesel fuel level {fuel_level}% inserted locally")
-        
-    except Exception as e:
-        print(f"❌ Error inserting diesel fuel level locally: {e}")
+        cursor.execute(sql, values)
+        connection.commit()
+        return True
+    except Exception as exc:
+        logger.error("Local diesel fuel insert failed: %s", exc)
+        return False
     finally:
-        if mycursor:
-            try: mycursor.close()
-            except: pass
-        if mydb and mydb.is_connected():
-            mydb.close()
+        _close(cursor, connection)
 
-# Update transfer function to include diesel table
-def transfer_diesel_data():
-    """
-    Transfer diesel fuel data from local to cloud
-    """
-    local_conn, cloud_conn = None, None
+
+def get_previous_em_records() -> list:
+    readings = [0, 0, 0]
+    if not _validate_cloud_config():
+        return readings
+    connection = cursor = None
     try:
-        local_conn = mysql.connector.connect(**local_conn_params)
-        local_cursor = local_conn.cursor()
-        
-        # Check if local diesel table exists
-        local_cursor.execute("SHOW TABLES LIKE 'local_bellona_DieselPump_storage'")
-        if not local_cursor.fetchone():
-            print("ℹ️ Local diesel table doesn't exist yet")
-            return
-            
-        local_cursor.execute("SELECT COUNT(*) FROM local_bellona_DieselPump_storage")
-        record_count = local_cursor.fetchone()[0]
-        if record_count == 0:
-            return
-            
-        local_cursor.execute("SELECT fuelLevel, dt, tm, dttm FROM local_bellona_DieselPump_storage")
+        connection = connect_with_retry(get_cloud_params())
+        cursor = connection.cursor()
+        for index, meter in enumerate(("em5", "em6", "em8")):
+            sql = (
+                f"SELECT kwh FROM {config.TABLES['electric_meter']} "
+                "WHERE meter_id = %s AND kwh > 0 ORDER BY id DESC LIMIT 1"
+            )
+            cursor.execute(sql, (meter,))
+            row = cursor.fetchone()
+            readings[index] = row[0] if row else 0
+    except Exception as exc:
+        logger.error("Failed to retrieve energy meter records: %s", exc)
+    finally:
+        _close(cursor, connection)
+    return readings
+
+
+def transfer_and_delete_data(local_conn_params=None, cloud_conn_params=None,
+                             local_table=None, cloud_table=None) -> bool:
+    if not config.LOCAL_DATABASE["enabled"]:
+        return False
+    if not _validate_cloud_config():
+        return False
+
+    local_connection = cloud_connection = None
+    local_cursor = cloud_cursor = None
+    try:
+        local_connection = connect_with_retry(get_local_params())
+        local_cursor = local_connection.cursor()
+        local_cursor.execute(f"SELECT * FROM {config.TABLES['local_pump']}")
         rows = local_cursor.fetchall()
-        
-        cloud_conn = connect_with_retry(**cloud_conn_params)
-        cloud_cursor = cloud_conn.cursor()
-        
-        sql_insert = """
-            INSERT INTO bellona_DieselPump_storage (fuelLevel, dt, tm, dttm)
-            VALUES (%s, %s, %s, %s)
-        """
-        cloud_cursor.executemany(sql_insert, rows)
-        cloud_conn.commit()
-        print(f"✅ {cloud_cursor.rowcount} diesel fuel records transferred to cloud")
-        
-        local_cursor.execute("DELETE FROM local_bellona_DieselPump_storage")
-        local_conn.commit()
-        
-    except Error as e:
-        print(f"❌ Error transferring diesel data: {e}")
+        if not rows:
+            return True
+
+        column_names = [description[0] for description in local_cursor.description
+                        if description[0].lower() != "id"]
+        filtered_rows = [
+            tuple(row[index] for index, description in enumerate(local_cursor.description)
+                  if description[0].lower() != "id")
+            for row in rows
+        ]
+        placeholders = ", ".join(["%s"] * len(column_names))
+        columns = ", ".join(column_names)
+
+        cloud_connection = connect_with_retry(get_cloud_params())
+        cloud_cursor = cloud_connection.cursor()
+        cloud_cursor.executemany(
+            f"INSERT INTO {config.TABLES['pump']} ({columns}) VALUES ({placeholders})",
+            filtered_rows,
+        )
+        cloud_connection.commit()
+        local_cursor.execute(f"DELETE FROM {config.TABLES['local_pump']}")
+        local_connection.commit()
+        logger.info("Transferred %s Bellone pump rows", len(filtered_rows))
+        return True
+    except Exception as exc:
+        logger.error("Local-to-cloud pump transfer failed: %s", exc)
+        if cloud_connection:
+            try:
+                cloud_connection.rollback()
+            except Exception:
+                pass
+        if local_connection:
+            try:
+                local_connection.rollback()
+            except Exception:
+                pass
+        return False
     finally:
-        if local_conn and local_conn.is_connected():
-            local_cursor.close()
-            local_conn.close()
-        if cloud_conn and cloud_conn.is_connected():
-            cloud_cursor.close()
-            cloud_conn.close()
+        _close(local_cursor, local_connection)
+        _close(cloud_cursor, cloud_connection)
