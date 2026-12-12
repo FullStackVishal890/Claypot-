@@ -1,45 +1,59 @@
+import json
+import pyads
 import os
-import types
-import config
-
-try:
-    import pyads
-except Exception:
-    pyads = types.SimpleNamespace(
-        PLCTYPE_BOOL=0,
-        PLCTYPE_INT=1,
-        PLCTYPE_DINT=2,
-        PLCTYPE_REAL=3,
-        PLCTYPE_STRING=4,
-    )
-
-# Bellone-only runtime settings. All credentials and infrastructure values come
-# from environment variables; no MQTT, database, or cloud credentials are embedded here.
 client_id = 15
 location_id=7
 zone_id=11
 zone_name=''
+
+#controller_net_id="5.103.235.210.1.1"
 controller_port = 851 # use 801 for tc2, use 851 for tc3
 plc_val_prefix = '.' # use . for tc2, use .GVL for tc3
-mqtt_broker_details = {
-    'server_url': os.getenv("MQTT_BROKER_HOST", ""),
-    'user': os.getenv("MQTT_USERNAME", ""),
-    'pass': os.getenv("MQTT_PASSWORD", ""),
-    'port': int(os.getenv("MQTT_PORT", "8883")),
-    'tls': os.getenv("MQTT_TLS", "true").lower() in ("1", "true", "yes"),
-}
+
+# mqtt_broker_details = {
+#     'server_url' : 'mqtt://fortuitous-optician.cloudmqtt.com',
+#     'user' : 'geopcxoy',
+#     'pass' : 'osn07Rx4Eu-C',
+#     'port' : 1883,
+#     'ssl_port' : 8883,
+#     'websockets_port' : 443
+# }
+
+# Current project directory
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Parent directory where config.json is located
+PARENT_DIR = os.path.dirname(PROJECT_DIR)
+
+# External config.json path
+CONFIG_JSON_PATH = os.path.join(PARENT_DIR, "config.json")
+
+
+# Load configuration
+with open(CONFIG_JSON_PATH, "r") as file:
+    config = json.load(file)
+
+
+# ============================================================
+# MQTT CONFIGURATION
+# ============================================================
+
+mqtt_broker_details = config["mqtt"]
+
+print("✅ MQTT configuration loaded successfully")
+
 email_details = {
-    'url': os.getenv("EMAIL_SERVICE_URL", ""),
-    'username': os.getenv("EMAIL_USERNAME", ""),
-    'password': os.getenv("EMAIL_PASSWORD", ""),
+    'url' : 'https://l94nyfvaf3.execute-api.ap-south-1.amazonaws.com/v1/device_update_status',
+    'username' : 'quantum_email_alerts_username',
+    'password' : 'pwd_email_alerts_user'
 }
 sendMqttData = True
 
 parameter_list = [
     {
         "device_type" : "pumps",
-        "mqtt_topic" : config.MQTT_TOPICS["data"],
-        "table" : config.TABLES["pump"],
+        "mqtt_topic" : "bellonapumps",
+        "table" : "bellona_water_pumps",
         "frequency" : 3600,
         "counter" : 0,
         "controllers" : [

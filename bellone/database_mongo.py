@@ -1,51 +1,32 @@
-"""Optional MongoDB support.
-
-This module is disabled unless MONGO_URI is explicitly configured.
-"""
-import logging
-import os
-from datetime import datetime
-
 import pymongo
-
-logger = logging.getLogger(__name__)
-
-
-def _client():
-    uri = os.getenv("MONGO_URI", "")
-    if not uri:
-        logger.warning("MONGO_URI is not configured")
-        return None
-    try:
-        return pymongo.MongoClient(uri, serverSelectionTimeoutMS=5000)
-    except Exception as exc:
-        logger.error("MongoDB connection failed: %s", exc)
-        return None
+import datetime
 
 
-def insert_param_record(device_id, device_name, param_id, param_name, value,
-                        setpoint_low, setpoint_high, is_alarm):
-    client = _client()
-    if client is None:
-        return None
-    database_name = os.getenv("MONGO_DATABASE", "")
-    collection_name = os.getenv("MONGO_COLLECTION", "")
-    if not database_name or not collection_name:
-        logger.warning("MONGO_DATABASE or MONGO_COLLECTION is not configured")
-        return None
-    document = {
-        "device_id": device_id,
-        "device_name": device_name,
-        "param_id": param_id,
-        "param_name": param_name,
-        "value": value,
-        "dt": datetime.now().isoformat(),
-        "setpoint_low": setpoint_low,
-        "setpoint_high": setpoint_high,
-        "isAlarm": is_alarm,
-    }
-    try:
-        return client[database_name][collection_name].insert_one(document).inserted_id
-    except Exception as exc:
-        logger.error("MongoDB insert failed: %s", exc)
-        return None
+def insert_param_record(device_id,device_name,param_id,param_name,value,setpoint_low,setpoint_high,isAlarm):
+    print('inserting record to local DB')
+    myclient = pymongo.MongoClient("mongodb://localhost:27017/")
+    mydb = myclient["octopus"]
+    mycol = mydb["octopus-server-room-monitoring-log"]
+
+    dt = datetime.datetime.now()
+    dt = str(dt.year) + "-" + str(dt.month) + "-" + str(dt.day) + " " + str(dt.hour) + ":" + str(dt.minute) + ":" + str(dt.second)
+    mydict = {"device_id" : device_id,"device_name" : device_name, "param_id" : param_id,"param_name" : param_name,"value" : value,"dt" : dt,"setpoint_low" : setpoint_low,"setpoint_high" : setpoint_high,"isAlarm" : isAlarm}
+    x = mycol.insert_one(mydict)
+    print(x.inserted_id)
+    
+
+def get_all_records():
+  myclient = pymongo.MongoClient("mongodb://localhost:27017/")
+  mydb = myclient["octopus"]
+  mycol = mydb["octopus-server-room-monitoring-log"]
+  return mycol.find()
+
+def delete_record_by_id(record_id):
+  myclient = pymongo.MongoClient("mongodb://localhost:27017/")
+  mydb = myclient["octopus"]
+  mycol = mydb["octopus-server-room-monitoring-log"]
+  myquery = { "_id": record_id }
+  mycol.delete_one(myquery)
+  print('local record deleted._id:' + str(record_id))
+
+

@@ -1,102 +1,96 @@
-import logging
-import ssl
-import threading
-import time
-
 import paho.mqtt.client as mqtt
-
-import config
+import os, urllib.parse as urlparse
+import time
+import json
 import gvl
+import plc
+import ssl
 
-logger = logging.getLogger(__name__)
+def handle_message(topic,payload):
+    if(topic == "bellonapumps-ask"):
+        print("request for data from client....")
+        if(payload=='send-data'):
+            gvl.sendMqttData = True
 
+# Define event callbacks
+def on_connect(client, userdata, flags, rc):
+    print("rc: " + str(rc))
+    mqttc.subscribe("bellonapumps-ask",0)
+    # mqttc.subscribe("octopus-fan-command", 0)
+    
+def on_disconnect(client, userdata, rc):
+    print("disconnected...")
+    connect()
 
-def _new_client() -> mqtt.Client:
-    try:
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    except AttributeError:
-        client = mqtt.Client()
-    client.on_connect = on_connect
-    client.on_disconnect = on_disconnect
-    client.on_message = on_message
-    client.on_publish = on_publish
-    client.on_subscribe = on_subscribe
-    return client
-
-
-def handle_message(topic: str, payload: str) -> None:
-    if topic == config.MQTT_TOPICS["request"] and payload.strip().lower() == "send-data":
-        gvl.sendMqttData = True
-
-
-def on_connect(client, userdata, flags, reason_code, properties=None):
-    if getattr(reason_code, "value", reason_code) != 0:
-        logger.error("MQTT connection refused: %s", reason_code)
-        return
-    logger.info("MQTT connected")
-    client.subscribe(config.MQTT_TOPICS["request"], qos=1)
+def on_message(client, obj, msg):
+    # print(msg.topic + " " + str(msg.qos) + " " + str(msg.payload))
+    
+    handle_message(msg.topic,msg.payload.decode('utf-8'))
 
 
-def on_disconnect(client, userdata, reason_code, properties=None):
-    logger.warning("MQTT disconnected: %s", reason_code)
-
-
-def on_message(client, userdata, msg):
-    try:
-        handle_message(msg.topic, msg.payload.decode("utf-8"))
-    except Exception as exc:
-        logger.exception("Invalid MQTT message: %s", exc)
-
-
-def on_publish(client, userdata, mid, reason_code=None, properties=None):
+def on_publish(client, obj, mid):
+    # print("publish------mid: " + str(mid))
     pass
+    
+
+def on_subscribe(client, obj, mid, granted_qos):
+    print("Subscribed: " + str(mid) + " " + str(granted_qos))
+    print("subscribe")
+
+def on_log(client, obj, level, string):
+    print(string)
 
 
-def on_subscribe(client, userdata, mid, reason_codes=None, properties=None):
-    logger.info("MQTT subscription confirmed")
 
+mqttc = mqtt.Client()
+# Assign event callbacks
+mqttc.on_message = on_message
+mqttc.on_connect = on_connect
+mqttc.on_publish = on_publish
+mqttc.on_subscribe = on_subscribe
+# Uncomment to enable debug messages
+#mqttc.on_log = on_log
 
-mqttc = _new_client()
+# print(mqttc.on_connect)
+
 
 
 def connect():
-    host = gvl.mqtt_broker_details["server_url"]
-    if not host:
-        logger.error("MQTT_BROKER_HOST is not configured")
-        return False
+    isMqttConnected = False
+    while isMqttConnected == False:
+        try:
+            mqttc.connect(gvl.mqtt_broker_details["server_url"], gvl.mqtt_broker_details["port"])
+            mqttc.username_pw_set(gvl.mqtt_broker_details["user"], gvl.mqtt_broker_details["pass"])
+            mqttc.tls_set(tls_version=ssl.PROTOCOL_TLSv1_2) 
 
-    mqttc.username_pw_set(
-        gvl.mqtt_broker_details["user"],
-        gvl.mqtt_broker_details["pass"],
-    )
-    if gvl.mqtt_broker_details["tls"]:
-        mqttc.tls_set(tls_version=ssl.PROTOCOL_TLS)
+            mqttc.loop_start()
+            isMqttConnected = True
+        except:
+            print("...unable to connect to MQTT")
+            time.sleep(10)
+            isMqttConnected = False  
 
-    def retry_loop():
-        delay = 2
-        while True:
-            try:
-                rc = mqttc.connect(host, gvl.mqtt_broker_details["port"], keepalive=60)
-                if rc == 0:
-                    mqttc.loop_start()
-                    return
-            except Exception as exc:
-                logger.warning("Unable to connect to MQTT: %s", exc)
-            time.sleep(delay)
-            delay = min(delay * 2, 60)
-
-    threading.Thread(target=retry_loop, name="mqtt-retry", daemon=True).start()
-    return True
+# topic = url.path[1:] or 'octopus'
 
 
-def subscribe(topic: str, qos: int = 1):
-    if mqttc.is_connected():
-        mqttc.subscribe(topic, qos=qos)
+def subscribe(topic):
+    # Start subscribe, with QoS level 0
+    mqttc.subscribe(topic, 0)
+    
+
+def publish(topic,message):
+    # Publish a message
+    # print(message)
+    
+    mqttc.publish(topic, message)
+    # print("mqtt published---")
 
 
-def publish(topic: str, message) -> bool:
-    if not mqttc.is_connected():
-        logger.warning("MQTT is unavailable; message was not published")
-        return False
-    result = mqttc.publish(topic, message, qos=1)
-    return result.rc == mqtt.MQTT_ERR_SUCCESS
+
+
+
+# Continue the network loop, exit when an error occurs
+# rc = 0
+# while rc == 0:
+#     rc = mqttc.loop()
+# print("rc: " + str(rc))
